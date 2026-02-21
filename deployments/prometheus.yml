@@ -1,0 +1,17 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: admin
+    static_configs:
+      - targets: ['admin:8080']
+  - job_name: ingest
+    static_configs:
+      - targets: ['ingest:8081']
+  - job_name: delivery
+    static_configs:
+      - targets: ['delivery:8082']
+  - job_name: fake-receiver
+    static_configs:
+      - targets: ['fake-receiver:50052']

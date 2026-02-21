@@ -1,0 +1,27 @@
+syntax = "proto3";
+
+package target.v1;
+
+option go_package = "pubsub-router/proto/target/v1;targetv1";
+
+service EventReceiver {
+  rpc ReceiveEvent(EventRequest) returns (EventResponse);
+}
+
+message EventRequest {
+  string id = 1;
+  string type = 2;
+  string source = 3;
+  string subject = 4;
+  string time = 5;
+  map<string, string> attributes = 6;
+  bytes payload = 7;
+  string content_type = 8;
+  string subscription_id = 9;
+  int32 attempt = 10;
+}
+
+message EventResponse {
+  bool ack = 1;
+  string message = 2;
+}
