@@ -11,12 +11,10 @@ COPY . .
 # Build all service binaries
 RUN CGO_ENABLED=1 go build -o /bin/admin   ./cmd/admin
 RUN CGO_ENABLED=1 go build -o /bin/ingest  ./cmd/ingest
-# delivery cmd may not exist yet; build only if main.go is present
-RUN if [ -f cmd/delivery/main.go ]; then \
-      CGO_ENABLED=1 go build -o /bin/delivery ./cmd/delivery; \
-    else \
-      echo "delivery main.go not found, skipping"; \
-    fi
+RUN CGO_ENABLED=1 go build -o /bin/delivery ./cmd/delivery
+
+# Build E2E test binary (no CGO needed — tests are pure Go)
+RUN CGO_ENABLED=0 go test -c -tags=e2e -o /bin/e2e-tests ./tests/e2e/
 
 # --- Admin ---
 FROM alpine:3.20 AS admin
@@ -33,10 +31,11 @@ ENTRYPOINT ["ingest"]
 # --- Delivery ---
 FROM alpine:3.20 AS delivery
 RUN apk add --no-cache curl
-# Copy delivery binary if it was built; otherwise provide a placeholder that exits cleanly
-COPY --from=builder /bin/deliver* /usr/local/bin/
-RUN if [ ! -f /usr/local/bin/delivery ]; then \
-      printf '#!/bin/sh\necho "delivery service not yet built"\nsleep infinity\n' > /usr/local/bin/delivery && \
-      chmod +x /usr/local/bin/delivery; \
-    fi
+COPY --from=builder /bin/delivery /usr/local/bin/delivery
 ENTRYPOINT ["delivery"]
+
+# --- Test Runner ---
+FROM alpine:3.20 AS test-runner
+COPY --from=builder /bin/e2e-tests /usr/local/bin/e2e-tests
+ENTRYPOINT ["e2e-tests"]
+CMD ["-test.v", "-test.count=1", "-test.timeout=300s"]
