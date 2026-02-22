@@ -4,8 +4,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 echo "=== Building loadgen ==="
-cd "$SCRIPT_DIR/../.."
-go build -o bin/loadgen ./tests/loadtest/cmd/loadgen/
+cd "$SCRIPT_DIR/.."
+go build -o bin/loadgen ./cmd/loadgen/
 
 echo "=== S1: Smoke test ==="
 bash "$SCRIPT_DIR/smoke.sh" --output=tests/loadtest/results/smoke.json
