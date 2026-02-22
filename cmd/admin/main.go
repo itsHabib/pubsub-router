@@ -47,6 +47,7 @@ func main() {
 	srv := admin.NewServer(store, kafkaAdmin, registry, logger)
 	mux := http.NewServeMux()
 	srv.RegisterRoutes(mux)
+	srv.RegisterUI(mux)
 
 	httpServer := &http.Server{
 		Addr:    cfg.AdminAddr,

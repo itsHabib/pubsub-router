@@ -33,3 +33,8 @@ data/
 
 # OS
 .DS_Store
+
+# UI build artifacts
+internal/uiassets/dist/
+ui/dist/
+ui/node_modules/
