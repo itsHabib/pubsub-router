@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"net/http/pprof"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -48,6 +49,15 @@ func main() {
 	mux := http.NewServeMux()
 	srv.RegisterRoutes(mux)
 	srv.RegisterUI(mux)
+
+	if cfg.PProfEnabled {
+		mux.HandleFunc("GET /debug/pprof/", pprof.Index)
+		mux.HandleFunc("GET /debug/pprof/cmdline", pprof.Cmdline)
+		mux.HandleFunc("GET /debug/pprof/profile", pprof.Profile)
+		mux.HandleFunc("GET /debug/pprof/symbol", pprof.Symbol)
+		mux.HandleFunc("GET /debug/pprof/trace", pprof.Trace)
+		logger.Info("pprof endpoints enabled")
+	}
 
 	httpServer := &http.Server{
 		Addr:    cfg.AdminAddr,

@@ -13,6 +13,7 @@ type Config struct {
 	DeliveryAddr             string
 	AdminServiceURL          string
 	ConfigPollIntervalSeconds int
+	PProfEnabled             bool
 }
 
 func Load() *Config {
@@ -24,6 +25,7 @@ func Load() *Config {
 		DeliveryAddr:             envOrDefault("DELIVERY_ADDR", ":8082"),
 		AdminServiceURL:          envOrDefault("ADMIN_SERVICE_URL", "http://localhost:8080"),
 		ConfigPollIntervalSeconds: envOrDefaultInt("CONFIG_POLL_INTERVAL_SECONDS", 5),
+		PProfEnabled:             os.Getenv("PPROF_ENABLED") == "true",
 	}
 }
 
