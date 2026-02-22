@@ -37,6 +37,7 @@ services:
       ADMIN_DB_PATH: /data/admin.db
       KAFKA_BROKERS: kafka:9092
       ADMIN_ADDR: ":8080"
+      PPROF_ENABLED: "true"
     ports:
       - "8080:8080"
     healthcheck:
@@ -62,6 +63,7 @@ services:
       KAFKA_BROKERS: kafka:9092
       ADMIN_SERVICE_URL: http://admin:8080
       INGEST_ADDR: ":8081"
+      PPROF_ENABLED: "true"
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:8081/healthz"]
       interval: 3s
@@ -85,6 +87,7 @@ services:
       KAFKA_BROKERS: kafka:9092
       ADMIN_SERVICE_URL: http://admin:8080
       DELIVERY_ADDR: ":8082"
+      PPROF_ENABLED: "true"
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:8082/healthz"]
       interval: 3s
