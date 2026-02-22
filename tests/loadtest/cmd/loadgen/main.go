@@ -18,27 +18,29 @@ import (
 	"pubsub-router/tests/loadtest/internal/generator"
 	"pubsub-router/tests/loadtest/internal/publisher"
 	"pubsub-router/tests/loadtest/internal/results"
+	"pubsub-router/tests/loadtest/internal/setup"
 )
 
 func main() {
 	var (
-		mode           = flag.String("mode", "publish-only", "Test mode: publish-only | e2e | backlog-drain")
-		ingestURL      = flag.String("ingest-url", "http://localhost:8081", "Ingest service URL")
-		adminURL       = flag.String("admin-url", "http://localhost:8080", "Admin service URL")
-		receiverURL    = flag.String("receiver-url", "http://localhost:50052", "Fake receiver HTTP URL")
-		topic          = flag.String("topic", "loadtest", "Topic name to publish to")
-		rate           = flag.Int("rate", 1000, "Target events/second")
-		duration       = flag.Duration("duration", 60*time.Second, "Test duration (max: 60m)")
-		payloadSize    = flag.Int("payload-size", 1024, "Payload size in bytes")
-		keyCardinality = flag.Int("key-cardinality", 100, "Number of distinct partition keys")
-		concurrency    = flag.Int("concurrency", 10, "Number of concurrent publish goroutines (max: 100)")
-		subscriptions  = flag.Int("subscriptions", 1, "Number of subscriptions for e2e/fanout tests")
-		targetDelayMs  = flag.Int("target-delay-ms", 0, "Delay to configure on fake-receiver")
-		targetFailPct  = flag.Int("target-fail-pct", 0, "Percentage of requests fake-receiver should fail")
-		warmup         = flag.Duration("warmup", 5*time.Second, "Warmup period excluded from metrics")
-		output         = flag.String("output", "", "Output file for JSON results (default: stdout)")
-		setup          = flag.Bool("setup", true, "Auto-create topic before test")
-		teardown       = flag.Bool("teardown", true, "Clean up topic after test")
+		mode             = flag.String("mode", "publish-only", "Test mode: publish-only | e2e | backlog-drain")
+		ingestURL        = flag.String("ingest-url", "http://localhost:8081", "Ingest service URL")
+		adminURL         = flag.String("admin-url", "http://localhost:8080", "Admin service URL")
+		receiverURL      = flag.String("receiver-url", "http://localhost:50052", "Fake receiver HTTP URL")
+		receiverGRPCAddr = flag.String("receiver-grpc-addr", "localhost:50051", "gRPC address for fake-receiver")
+		topic            = flag.String("topic", "loadtest", "Topic name to publish to")
+		rate             = flag.Int("rate", 1000, "Target events/second")
+		duration         = flag.Duration("duration", 60*time.Second, "Test duration (max: 60m)")
+		payloadSize      = flag.Int("payload-size", 1024, "Payload size in bytes")
+		keyCardinality   = flag.Int("key-cardinality", 100, "Number of distinct partition keys")
+		concurrency      = flag.Int("concurrency", 10, "Number of concurrent publish goroutines (max: 100)")
+		subscriptions    = flag.Int("subscriptions", 1, "Number of subscriptions for e2e/fanout tests")
+		targetDelayMs    = flag.Int("target-delay-ms", 0, "Delay to configure on fake-receiver")
+		targetFailPct    = flag.Int("target-fail-pct", 0, "Percentage of requests fake-receiver should fail")
+		warmup           = flag.Duration("warmup", 5*time.Second, "Warmup period excluded from metrics")
+		output           = flag.String("output", "", "Output file for JSON results (default: stdout)")
+		setupFlag        = flag.Bool("setup", true, "Auto-create topic before test")
+		teardownFlag     = flag.Bool("teardown", true, "Clean up topic after test")
 	)
 
 	flag.Parse()
@@ -73,25 +75,61 @@ func main() {
 			concurrency:    *concurrency,
 			warmup:         *warmup,
 			output:         *output,
-			setup:          *setup,
-			teardown:       *teardown,
+			setup:          *setupFlag,
+			teardown:       *teardownFlag,
 		})
 		os.Exit(exitCode)
 
-	case "e2e", "backlog-drain":
-		// Capture flags to silence unused warnings
-		_ = receiverURL
-		_ = subscriptions
-		_ = targetDelayMs
-		_ = targetFailPct
-		fmt.Printf("mode %q not yet implemented\n", *mode)
-		os.Exit(1)
+	case "e2e":
+		exitCode := runE2E(e2eConfig{
+			ingestURL:        *ingestURL,
+			adminURL:         *adminURL,
+			receiverURL:      *receiverURL,
+			receiverGRPCAddr: *receiverGRPCAddr,
+			topic:            *topic,
+			rate:             *rate,
+			duration:         *duration,
+			payloadSize:      *payloadSize,
+			keyCardinality:   *keyCardinality,
+			concurrency:      *concurrency,
+			subscriptions:    *subscriptions,
+			targetDelayMs:    *targetDelayMs,
+			targetFailPct:    *targetFailPct,
+			warmup:           *warmup,
+			output:           *output,
+			setup:            *setupFlag,
+			teardown:         *teardownFlag,
+		})
+		os.Exit(exitCode)
+
+	case "backlog-drain":
+		exitCode := runBacklogDrain(backlogDrainConfig{
+			ingestURL:        *ingestURL,
+			adminURL:         *adminURL,
+			receiverURL:      *receiverURL,
+			receiverGRPCAddr: *receiverGRPCAddr,
+			topic:            *topic,
+			rate:             *rate,
+			duration:         *duration,
+			payloadSize:      *payloadSize,
+			keyCardinality:   *keyCardinality,
+			concurrency:      *concurrency,
+			targetDelayMs:    *targetDelayMs,
+			output:           *output,
+			setup:            *setupFlag,
+			teardown:         *teardownFlag,
+		})
+		os.Exit(exitCode)
 
 	default:
 		fmt.Fprintf(os.Stderr, "error: unknown mode %q (valid: publish-only, e2e, backlog-drain)\n", *mode)
 		os.Exit(1)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// publish-only mode
+// ---------------------------------------------------------------------------
 
 type publishOnlyConfig struct {
 	ingestURL      string
@@ -221,20 +259,8 @@ func runPublishOnly(cfg publishOnlyConfig) int {
 	res.PrintSummary(os.Stdout)
 
 	// Write JSON output
-	var jsonWriter io.Writer = os.Stdout
-	if cfg.output != "" {
-		f, err := os.Create(cfg.output)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "error: failed to create output file: %v\n", err)
-			return 1
-		}
-		defer f.Close()
-		jsonWriter = f
-		fmt.Printf("Writing results to %s\n", cfg.output)
-	}
-
-	if err := res.WriteJSON(jsonWriter); err != nil {
-		fmt.Fprintf(os.Stderr, "error: failed to write JSON results: %v\n", err)
+	if err := writeResults(&res, cfg.output); err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		return 1
 	}
 
@@ -242,6 +268,480 @@ func runPublishOnly(cfg publishOnlyConfig) int {
 		return 0
 	}
 	return 1
+}
+
+// ---------------------------------------------------------------------------
+// e2e mode
+// ---------------------------------------------------------------------------
+
+type e2eConfig struct {
+	ingestURL        string
+	adminURL         string
+	receiverURL      string
+	receiverGRPCAddr string
+	topic            string
+	rate             int
+	duration         time.Duration
+	payloadSize      int
+	keyCardinality   int
+	concurrency      int
+	subscriptions    int
+	targetDelayMs    int
+	targetFailPct    int
+	warmup           time.Duration
+	output           string
+	setup            bool
+	teardown         bool
+}
+
+func runE2E(cfg e2eConfig) int {
+	runID := uuid.NewString()
+	startedAt := time.Now().UTC()
+
+	fmt.Printf("Starting e2e test: topic=%s rate=%d duration=%s subs=%d run_id=%s\n",
+		cfg.topic, cfg.rate, cfg.duration, cfg.subscriptions, runID)
+
+	// Graceful shutdown
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		<-sigCh
+		fmt.Println("\nReceived interrupt, shutting down gracefully...")
+		cancel()
+	}()
+
+	// Build receiver config from flags
+	rcvCfg := buildReceiverConfig(cfg.targetDelayMs, cfg.targetFailPct, cfg.rate, cfg.duration)
+
+	// Step 1: Setup
+	fixture := setup.NewFixture(cfg.adminURL, cfg.receiverURL)
+
+	if cfg.setup {
+		fmt.Println("Setting up topic, subscriptions, and fake-receiver...")
+		if err := fixture.Create(cfg.topic, cfg.subscriptions, cfg.receiverGRPCAddr, rcvCfg); err != nil {
+			fmt.Fprintf(os.Stderr, "error: setup failed: %v\n", err)
+			return 1
+		}
+		fmt.Printf("Created topic: id=%s\n", fixture.TopicID())
+		for i, subID := range fixture.SubscriptionIDs() {
+			fmt.Printf("Created subscription %d: id=%s\n", i, subID)
+		}
+
+		// Wait for delivery service to discover subscriptions (2 config poll cycles)
+		fmt.Println("Waiting 10s for delivery service to discover subscriptions...")
+		select {
+		case <-ctx.Done():
+			fmt.Println("Interrupted during setup wait")
+			teardownFixture(fixture, cfg.teardown)
+			return 1
+		case <-time.After(10 * time.Second):
+		}
+	}
+
+	// Ensure teardown runs even on early exit
+	defer teardownFixture(fixture, cfg.teardown)
+
+	// Create event factory
+	factory := generator.NewEventFactory(generator.Config{
+		RunID:          runID,
+		Topic:          cfg.topic,
+		PayloadSize:    cfg.payloadSize,
+		KeyCardinality: cfg.keyCardinality,
+	})
+
+	// Create publisher (warmup + measure are handled by publisher internally)
+	pub := publisher.NewPublisher(publisher.Config{
+		IngestURL:   cfg.ingestURL,
+		Rate:        cfg.rate,
+		Concurrency: cfg.concurrency,
+		Warmup:      cfg.warmup,
+	})
+
+	// Steps 2+3: Warmup + Measure (publisher handles warmup internally)
+	fmt.Println("Publishing events (warmup + measure)...")
+	pubStats := pub.Run(ctx, factory, cfg.duration)
+	fmt.Printf("Publishing complete: attempted=%d succeeded=%d failed=%d\n",
+		pubStats.Attempted, pubStats.Succeeded, pubStats.Failed)
+
+	// Step 4: Drain -- wait for consumer lag to reach 0 for all subscriptions
+	col := collector.NewCollector(cfg.ingestURL, cfg.ingestURL[:len("http://localhost")] + ":8082")
+	// Rebuild delivery URL properly
+	col = collector.NewCollector(cfg.ingestURL, buildDeliveryURL(cfg.ingestURL))
+
+	fmt.Println("Draining: waiting for consumer lag to reach 0...")
+	drainCtx, drainCancel := context.WithTimeout(ctx, 60*time.Second)
+	defer drainCancel()
+
+	for _, subID := range fixture.SubscriptionIDs() {
+		if err := col.WaitForLag(drainCtx, subID, 0, 2*time.Second); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: drain failed for subscription %s: %v\n", subID, err)
+		}
+	}
+	fmt.Println("Drain complete")
+
+	// Step 5: Collect -- scrape Prometheus metrics + fake-receiver event count
+	sysMetrics, err := col.Scrape()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: failed to scrape metrics: %v\n", err)
+	}
+
+	receiverCount, err := fixture.ReceiverEventCount()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: failed to get receiver event count: %v\n", err)
+	}
+	fmt.Printf("Fake-receiver delivered event count: %d\n", receiverCount)
+
+	// Build evaluator inputs
+	evalPubStats := results.PublishStats{
+		Attempted: pubStats.Attempted,
+		Succeeded: pubStats.Succeeded,
+		Failed:    pubStats.Failed,
+		Latencies: pubStats.Latencies,
+	}
+
+	// Sum delivery metrics across all subscriptions
+	var totalDelivered, totalDLQ, totalRetries int64
+	var maxLag float64
+	for _, subID := range fixture.SubscriptionIDs() {
+		totalDelivered += int64(sysMetrics.DeliverySuccessTotal[subID])
+		totalDLQ += int64(sysMetrics.DeliveryDLQTotal[subID])
+		totalRetries += int64(sysMetrics.DeliveryRetriesTotal[subID])
+		if lag, ok := sysMetrics.ConsumerLag[subID]; ok && lag > maxLag {
+			maxLag = lag
+		}
+	}
+
+	evalSysMetrics := results.SystemMetrics{
+		TotalDelivered:   totalDelivered,
+		TotalDLQ:         totalDLQ,
+		TotalRetries:     totalRetries,
+		ConsumerLagFinal: maxLag,
+		IngestMemoryMB:   sysMetrics.IngestMemoryBytes / (1024 * 1024),
+		DeliveryMemoryMB: sysMetrics.DeliveryMemoryBytes / (1024 * 1024),
+	}
+
+	runCfg := results.RunConfig{
+		TestID:        runID,
+		Mode:          "e2e",
+		StartedAt:     startedAt,
+		Duration:      cfg.duration,
+		Rate:          cfg.rate,
+		PayloadSize:   cfg.payloadSize,
+		Concurrency:   cfg.concurrency,
+		Subscriptions: cfg.subscriptions,
+		TargetDelayMs: cfg.targetDelayMs,
+		TargetFailPct: cfg.targetFailPct,
+	}
+
+	// Step 6: Evaluate
+	thresholds := results.Thresholds{
+		MinThroughput:    float64(cfg.rate) * 0.95,
+		MaxIngestP95Ms:   20.0,
+		MaxDeliveryP95Ms: 50.0,
+		MaxErrorRatePct:  1.0,
+		MaxConsumerLag:   0,
+	}
+
+	eval := results.NewEvaluator(thresholds)
+	res := eval.Evaluate(evalPubStats, evalSysMetrics, runCfg)
+
+	res.PrintSummary(os.Stdout)
+
+	if err := writeResults(&res, cfg.output); err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 1
+	}
+
+	// Step 7: Teardown is handled by deferred teardownFixture
+
+	if res.Verdict == "PASS" {
+		return 0
+	}
+	return 1
+}
+
+// ---------------------------------------------------------------------------
+// backlog-drain mode
+// ---------------------------------------------------------------------------
+
+type backlogDrainConfig struct {
+	ingestURL        string
+	adminURL         string
+	receiverURL      string
+	receiverGRPCAddr string
+	topic            string
+	rate             int
+	duration         time.Duration
+	payloadSize      int
+	keyCardinality   int
+	concurrency      int
+	targetDelayMs    int
+	output           string
+	setup            bool
+	teardown         bool
+}
+
+func runBacklogDrain(cfg backlogDrainConfig) int {
+	runID := uuid.NewString()
+	startedAt := time.Now().UTC()
+
+	totalEvents := int64(cfg.rate) * int64(cfg.duration.Seconds())
+	fmt.Printf("Starting backlog-drain test: topic=%s pre-fill=%d events run_id=%s\n",
+		cfg.topic, totalEvents, runID)
+
+	// Graceful shutdown
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		<-sigCh
+		fmt.Println("\nReceived interrupt, shutting down gracefully...")
+		cancel()
+	}()
+
+	// Build receiver config: success mode with optional delay
+	rcvCfg := setup.ReceiverConfig{Mode: "success"}
+	if cfg.targetDelayMs > 0 {
+		rcvCfg = setup.ReceiverConfig{
+			Mode:    "delay",
+			DelayMs: cfg.targetDelayMs,
+		}
+	}
+
+	// Step 1: Setup -- create topic + 1 subscription
+	fixture := setup.NewFixture(cfg.adminURL, cfg.receiverURL)
+
+	if cfg.setup {
+		fmt.Println("Setting up topic and subscription...")
+		if err := fixture.Create(cfg.topic, 1, cfg.receiverGRPCAddr, rcvCfg); err != nil {
+			fmt.Fprintf(os.Stderr, "error: setup failed: %v\n", err)
+			return 1
+		}
+		fmt.Printf("Created topic: id=%s  subscription: id=%s\n",
+			fixture.TopicID(), fixture.SubscriptionIDs()[0])
+	}
+
+	defer teardownFixture(fixture, cfg.teardown)
+
+	// Create event factory
+	factory := generator.NewEventFactory(generator.Config{
+		RunID:          runID,
+		Topic:          cfg.topic,
+		PayloadSize:    cfg.payloadSize,
+		KeyCardinality: cfg.keyCardinality,
+	})
+
+	// Step 2: Pre-fill -- publish rate*duration events as fast as possible (no rate limit)
+	fmt.Printf("Pre-filling %d events (no rate limiting)...\n", totalEvents)
+
+	// Use maximum rate to pre-fill as fast as possible
+	prefillPub := publisher.NewPublisher(publisher.Config{
+		IngestURL:   cfg.ingestURL,
+		Rate:        50000, // max rate, effectively no limit
+		Concurrency: cfg.concurrency,
+		Warmup:      0,
+	})
+
+	// Compute pre-fill duration: enough time to publish totalEvents at max rate
+	// plus some buffer. We use a generous duration; publishing will stop once enough
+	// events are sent. Since publisher runs for a fixed duration, we estimate:
+	// at 50k/s, totalEvents/50000 seconds + 5s buffer.
+	prefillDuration := time.Duration(float64(totalEvents)/50000.0*1.2+5) * time.Second
+
+	// Print progress in background
+	progressCtx, progressCancel := context.WithCancel(ctx)
+	defer progressCancel()
+	go func() {
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-progressCtx.Done():
+				return
+			case <-ticker.C:
+				fmt.Println("  pre-fill in progress...")
+			}
+		}
+	}()
+
+	prefillStats := prefillPub.Run(ctx, factory, prefillDuration)
+	progressCancel()
+	fmt.Printf("Pre-fill complete: attempted=%d succeeded=%d failed=%d\n",
+		prefillStats.Attempted, prefillStats.Succeeded, prefillStats.Failed)
+
+	// Step 3: Measure drain -- record start time, wait for lag to reach 0
+	fmt.Println("Measuring drain rate...")
+	drainStart := time.Now()
+
+	col := collector.NewCollector(cfg.ingestURL, buildDeliveryURL(cfg.ingestURL))
+
+	drainCtx, drainCancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer drainCancel()
+
+	subID := fixture.SubscriptionIDs()[0]
+	if err := col.WaitForLag(drainCtx, subID, 0, 2*time.Second); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: drain did not complete: %v\n", err)
+	}
+
+	drainElapsed := time.Since(drainStart)
+	drainRate := float64(prefillStats.Succeeded) / drainElapsed.Seconds()
+	fmt.Printf("Drain complete: elapsed=%s drain_rate=%.0f events/s\n", drainElapsed.Round(time.Millisecond), drainRate)
+
+	// Steps 4-5: Collect
+	sysMetrics, err := col.Scrape()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: failed to scrape metrics: %v\n", err)
+	}
+
+	receiverCount, err := fixture.ReceiverEventCount()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: failed to get receiver event count: %v\n", err)
+	}
+	fmt.Printf("Fake-receiver delivered event count: %d\n", receiverCount)
+
+	// Build evaluator inputs
+	evalPubStats := results.PublishStats{
+		Attempted: prefillStats.Attempted,
+		Succeeded: prefillStats.Succeeded,
+		Failed:    prefillStats.Failed,
+		Latencies: prefillStats.Latencies,
+	}
+
+	var totalDelivered, totalDLQ, totalRetries int64
+	var maxLag float64
+	for _, sid := range fixture.SubscriptionIDs() {
+		totalDelivered += int64(sysMetrics.DeliverySuccessTotal[sid])
+		totalDLQ += int64(sysMetrics.DeliveryDLQTotal[sid])
+		totalRetries += int64(sysMetrics.DeliveryRetriesTotal[sid])
+		if lag, ok := sysMetrics.ConsumerLag[sid]; ok && lag > maxLag {
+			maxLag = lag
+		}
+	}
+
+	evalSysMetrics := results.SystemMetrics{
+		TotalDelivered:   totalDelivered,
+		TotalDLQ:         totalDLQ,
+		TotalRetries:     totalRetries,
+		ConsumerLagFinal: maxLag,
+		IngestMemoryMB:   sysMetrics.IngestMemoryBytes / (1024 * 1024),
+		DeliveryMemoryMB: sysMetrics.DeliveryMemoryBytes / (1024 * 1024),
+	}
+
+	runCfg := results.RunConfig{
+		TestID:        runID,
+		Mode:          "backlog-drain",
+		StartedAt:     startedAt,
+		Duration:      drainElapsed,
+		Rate:          cfg.rate,
+		PayloadSize:   cfg.payloadSize,
+		Concurrency:   cfg.concurrency,
+		Subscriptions: 1,
+		TargetDelayMs: cfg.targetDelayMs,
+	}
+
+	// Step 6: Evaluate -- use drain rate as the throughput target
+	thresholds := results.Thresholds{
+		MinThroughput:    float64(cfg.rate) * 0.95,
+		MaxIngestP95Ms:   20.0,
+		MaxDeliveryP95Ms: 50.0,
+		MaxErrorRatePct:  1.0,
+		MaxConsumerLag:   0,
+	}
+
+	eval := results.NewEvaluator(thresholds)
+	res := eval.Evaluate(evalPubStats, evalSysMetrics, runCfg)
+
+	res.PrintSummary(os.Stdout)
+	fmt.Printf("Drain rate: %.0f events/s (elapsed: %s)\n", drainRate, drainElapsed.Round(time.Millisecond))
+
+	if err := writeResults(&res, cfg.output); err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 1
+	}
+
+	// Step 7: Teardown is handled by deferred teardownFixture
+
+	if res.Verdict == "PASS" {
+		return 0
+	}
+	return 1
+}
+
+// ---------------------------------------------------------------------------
+// helpers
+// ---------------------------------------------------------------------------
+
+// buildReceiverConfig determines the fake-receiver configuration from CLI flags.
+func buildReceiverConfig(delayMs, failPct, rate int, duration time.Duration) setup.ReceiverConfig {
+	switch {
+	case delayMs > 0:
+		return setup.ReceiverConfig{
+			Mode:    "delay",
+			DelayMs: delayMs,
+		}
+	case failPct >= 100:
+		return setup.ReceiverConfig{
+			Mode: "always_fail",
+		}
+	case failPct > 0:
+		// fail_first_n: calculate how many events to fail based on rate, duration, and pct
+		totalExpected := int(float64(rate) * duration.Seconds())
+		failCount := totalExpected * failPct / 100
+		return setup.ReceiverConfig{
+			Mode:      "fail_first_n",
+			FailCount: failCount,
+		}
+	default:
+		return setup.ReceiverConfig{
+			Mode: "success",
+		}
+	}
+}
+
+// buildDeliveryURL derives the delivery service URL from the ingest URL by
+// replacing port 8081 with 8082. If the ingest URL uses a different port,
+// falls back to localhost:8082.
+func buildDeliveryURL(ingestURL string) string {
+	// Simple port replacement for the common case
+	if len(ingestURL) > 4 && ingestURL[len(ingestURL)-4:] == "8081" {
+		return ingestURL[:len(ingestURL)-4] + "8082"
+	}
+	return "http://localhost:8082"
+}
+
+// teardownFixture tears down the fixture (subscriptions, topic, receiver reset)
+// if teardown is enabled.
+func teardownFixture(f *setup.Fixture, doTeardown bool) {
+	if !doTeardown || f.TopicID() == "" {
+		return
+	}
+	fmt.Println("Tearing down fixture...")
+	if err := f.Teardown(); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: teardown failed: %v\n", err)
+	}
+}
+
+// writeResults writes JSON results to the given output path, or stdout if empty.
+func writeResults(res *results.Results, outputPath string) error {
+	var w io.Writer = os.Stdout
+	if outputPath != "" {
+		f, err := os.Create(outputPath)
+		if err != nil {
+			return fmt.Errorf("failed to create output file: %w", err)
+		}
+		defer f.Close()
+		w = f
+		fmt.Printf("Writing results to %s\n", outputPath)
+	}
+	if err := res.WriteJSON(w); err != nil {
+		return fmt.Errorf("failed to write JSON results: %w", err)
+	}
+	return nil
 }
 
 // createTopic creates a topic via the Admin API and returns its ID.
