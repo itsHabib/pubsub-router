@@ -81,7 +81,7 @@ func (p *Publisher) Run(ctx context.Context, factory *generator.EventFactory, du
 	)
 
 	topic := factory.Topic()
-	url := fmt.Sprintf("%s?topic=%s", p.cfg.IngestURL, topic)
+	url := fmt.Sprintf("%s/v1/events?topic=%s", p.cfg.IngestURL, topic)
 
 	for i := 0; i < p.cfg.Concurrency; i++ {
 		wg.Add(1)

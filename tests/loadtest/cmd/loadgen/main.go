@@ -28,6 +28,7 @@ func main() {
 	var (
 		mode             = flag.String("mode", "publish-only", "Test mode: publish-only | e2e | backlog-drain")
 		ingestURL        = flag.String("ingest-url", "http://localhost:8081", "Ingest service URL")
+		deliveryURL      = flag.String("delivery-url", "", "Delivery service URL (default: derived from --ingest-url)")
 		adminURL         = flag.String("admin-url", "http://localhost:8080", "Admin service URL")
 		receiverURL      = flag.String("receiver-url", "http://localhost:50052", "Fake receiver HTTP URL")
 		receiverGRPCAddr = flag.String("receiver-grpc-addr", "localhost:50051", "gRPC address for fake-receiver")
@@ -85,8 +86,13 @@ func main() {
 		os.Exit(exitCode)
 
 	case "e2e":
+		effectiveDeliveryURL := *deliveryURL
+		if effectiveDeliveryURL == "" {
+			effectiveDeliveryURL = buildDeliveryURL(*ingestURL)
+		}
 		exitCode := runE2E(e2eConfig{
 			ingestURL:        *ingestURL,
+			deliveryURL:      effectiveDeliveryURL,
 			adminURL:         *adminURL,
 			receiverURL:      *receiverURL,
 			receiverGRPCAddr: *receiverGRPCAddr,
@@ -108,8 +114,13 @@ func main() {
 		os.Exit(exitCode)
 
 	case "backlog-drain":
+		effectiveDrainDeliveryURL := *deliveryURL
+		if effectiveDrainDeliveryURL == "" {
+			effectiveDrainDeliveryURL = buildDeliveryURL(*ingestURL)
+		}
 		exitCode := runBacklogDrain(backlogDrainConfig{
 			ingestURL:        *ingestURL,
+			deliveryURL:      effectiveDrainDeliveryURL,
 			adminURL:         *adminURL,
 			receiverURL:      *receiverURL,
 			receiverGRPCAddr: *receiverGRPCAddr,
@@ -281,6 +292,7 @@ func runPublishOnly(cfg publishOnlyConfig) int {
 
 type e2eConfig struct {
 	ingestURL        string
+	deliveryURL      string
 	adminURL         string
 	receiverURL      string
 	receiverGRPCAddr string
@@ -327,7 +339,11 @@ func runE2E(cfg e2eConfig) int {
 
 	if cfg.setup {
 		fmt.Println("Setting up topic, subscriptions, and fake-receiver...")
-		if err := fixture.Create(cfg.topic, cfg.subscriptions, cfg.receiverGRPCAddr, rcvCfg); err != nil {
+		grpcTarget := cfg.receiverGRPCAddr
+		if !strings.HasPrefix(grpcTarget, "grpc://") && !strings.HasPrefix(grpcTarget, "grpcs://") {
+			grpcTarget = "grpc://" + grpcTarget
+		}
+		if err := fixture.Create(cfg.topic, cfg.subscriptions, grpcTarget, rcvCfg); err != nil {
 			fmt.Fprintf(os.Stderr, "error: setup failed: %v\n", err)
 			return 1
 		}
@@ -354,7 +370,7 @@ func runE2E(cfg e2eConfig) int {
 	soakMode := cfg.soak || cfg.duration >= 25*time.Minute
 
 	// Soak mode: scrape initial goroutine count and memory
-	deliveryURL := buildDeliveryURL(cfg.ingestURL)
+	deliveryURL := cfg.deliveryURL
 	var initialGoroutines, initialMemoryBytes float64
 	if soakMode {
 		fmt.Println("Soak mode: scraping initial goroutine count and memory...")
@@ -527,6 +543,7 @@ func runE2E(cfg e2eConfig) int {
 
 type backlogDrainConfig struct {
 	ingestURL        string
+	deliveryURL      string
 	adminURL         string
 	receiverURL      string
 	receiverGRPCAddr string
@@ -576,7 +593,11 @@ func runBacklogDrain(cfg backlogDrainConfig) int {
 
 	if cfg.setup {
 		fmt.Println("Setting up topic and subscription...")
-		if err := fixture.Create(cfg.topic, 1, cfg.receiverGRPCAddr, rcvCfg); err != nil {
+		grpcTarget := cfg.receiverGRPCAddr
+		if !strings.HasPrefix(grpcTarget, "grpc://") && !strings.HasPrefix(grpcTarget, "grpcs://") {
+			grpcTarget = "grpc://" + grpcTarget
+		}
+		if err := fixture.Create(cfg.topic, 1, grpcTarget, rcvCfg); err != nil {
 			fmt.Fprintf(os.Stderr, "error: setup failed: %v\n", err)
 			return 1
 		}
@@ -636,7 +657,7 @@ func runBacklogDrain(cfg backlogDrainConfig) int {
 	fmt.Println("Measuring drain rate...")
 	drainStart := time.Now()
 
-	col := collector.NewCollector(cfg.ingestURL, buildDeliveryURL(cfg.ingestURL))
+	col := collector.NewCollector(cfg.ingestURL, cfg.deliveryURL)
 
 	drainCtx, drainCancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer drainCancel()

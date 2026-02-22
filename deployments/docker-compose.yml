@@ -115,6 +115,28 @@ services:
     profiles:
       - e2e
 
+  loadtest:
+    build:
+      context: ..
+      dockerfile: tests/loadtest/Dockerfile
+    environment:
+      INGEST_URL: http://ingest:8081
+      DELIVERY_URL: http://delivery:8082
+      ADMIN_URL: http://admin:8080
+      RECEIVER_URL: http://fake-receiver:50052
+      RECEIVER_GRPC_ADDR: fake-receiver:50051
+    depends_on:
+      admin:
+        condition: service_healthy
+      ingest:
+        condition: service_healthy
+      delivery:
+        condition: service_healthy
+      fake-receiver:
+        condition: service_healthy
+    profiles:
+      - loadtest
+
   test-runner:
     build:
       context: ..

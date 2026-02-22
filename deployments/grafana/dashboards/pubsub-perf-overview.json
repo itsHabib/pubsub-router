@@ -272,7 +272,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "sum(rate(ingest_errors_total[$__rate_interval])) by (error_type)",
+          "expr": "sum(rate(ingest_events_total{status="error"}[$__rate_interval])) by (topic)",
           "legendFormat": "{{error_type}}",
           "refId": "A"
         }
@@ -304,7 +304,7 @@
       "targets": [
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
-          "expr": "sum(rate(ingest_errors_total[$__rate_interval])) / sum(rate(ingest_events_total[$__rate_interval]))",
+          "expr": "sum(rate(ingest_events_total{status="error"}[$__rate_interval])) / sum(rate(ingest_events_total[$__rate_interval]))",
           "legendFormat": "error ratio",
           "refId": "A"
         }
