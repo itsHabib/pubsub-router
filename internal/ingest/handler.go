@@ -22,9 +22,12 @@ type Server struct {
 	topicCache *TopicCache
 	registry   *prometheus.Registry
 
-	eventsTotal   *prometheus.CounterVec
-	latency       *prometheus.HistogramVec
-	errorsTotal   *prometheus.CounterVec
+	eventsTotal       *prometheus.CounterVec
+	latency           *prometheus.HistogramVec
+	errorsTotal       *prometheus.CounterVec
+	payloadBytes      *prometheus.HistogramVec
+	kafkaProduceSecs  *prometheus.HistogramVec
+	inflightRequests  prometheus.Gauge
 }
 
 // NewServer creates a new ingest Server.
@@ -34,10 +37,12 @@ func NewServer(producer EventProducer, topicCache *TopicCache, registry *prometh
 		Help: "Total number of ingested events",
 	}, []string{"topic", "status"})
 
+	ingestLatencyBuckets := []float64{0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5}
+
 	latency := prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name:    "ingest_latency_seconds",
 		Help:    "Ingest request latency in seconds",
-		Buckets: prometheus.DefBuckets,
+		Buckets: ingestLatencyBuckets,
 	}, []string{"topic"})
 
 	errorsTotal := prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -45,15 +50,35 @@ func NewServer(producer EventProducer, topicCache *TopicCache, registry *prometh
 		Help: "Total number of ingest errors",
 	}, []string{"topic", "error_type"})
 
-	registry.MustRegister(eventsTotal, latency, errorsTotal)
+	payloadBytes := prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "ingest_payload_bytes",
+		Help:    "Distribution of ingest request payload sizes in bytes",
+		Buckets: []float64{256, 1024, 4096, 16384, 65536, 262144, 1048576},
+	}, []string{"topic"})
+
+	kafkaProduceSecs := prometheus.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "ingest_kafka_produce_seconds",
+		Help:    "Duration of Kafka synchronous produce call in seconds",
+		Buckets: ingestLatencyBuckets,
+	}, []string{"topic"})
+
+	inflightRequests := prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "ingest_inflight_requests",
+		Help: "Number of ingest publish requests currently in flight",
+	})
+
+	registry.MustRegister(eventsTotal, latency, errorsTotal, payloadBytes, kafkaProduceSecs, inflightRequests)
 
 	return &Server{
-		producer:    producer,
-		topicCache:  topicCache,
-		registry:    registry,
-		eventsTotal: eventsTotal,
-		latency:     latency,
-		errorsTotal: errorsTotal,
+		producer:         producer,
+		topicCache:       topicCache,
+		registry:         registry,
+		eventsTotal:      eventsTotal,
+		latency:          latency,
+		errorsTotal:      errorsTotal,
+		payloadBytes:     payloadBytes,
+		kafkaProduceSecs: kafkaProduceSecs,
+		inflightRequests: inflightRequests,
 	}
 }
 
@@ -65,6 +90,9 @@ func (s *Server) RegisterRoutes(mux *http.ServeMux) {
 }
 
 func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) {
+	s.inflightRequests.Inc()
+	defer s.inflightRequests.Dec()
+
 	start := time.Now()
 
 	// Determine topic
@@ -124,7 +152,9 @@ func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Publish to Kafka
+	kafkaStart := time.Now()
 	partition, offset, err := s.producer.Publish(r.Context(), topic, &envelope)
+	s.kafkaProduceSecs.WithLabelValues(topic).Observe(time.Since(kafkaStart).Seconds())
 	if err != nil {
 		slog.Error("kafka produce failed", slog.String("topic", topic), slog.String("error", err.Error()))
 		s.errorsTotal.WithLabelValues(topic, "kafka").Inc()
@@ -138,6 +168,7 @@ func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) {
 	elapsed := time.Since(start).Seconds()
 	s.latency.WithLabelValues(topic).Observe(elapsed)
 	s.eventsTotal.WithLabelValues(topic, "success").Inc()
+	s.payloadBytes.WithLabelValues(topic).Observe(float64(len(body)))
 
 	// Return success
 	writeJSON(w, http.StatusOK, map[string]interface{}{

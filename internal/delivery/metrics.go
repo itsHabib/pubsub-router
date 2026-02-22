@@ -12,6 +12,10 @@ type Metrics struct {
 	FilteredTotal *prometheus.CounterVec
 	Latency       *prometheus.HistogramVec
 	ConsumerLag   *prometheus.GaugeVec
+
+	GRPCCallSeconds  *prometheus.HistogramVec
+	BatchSize        *prometheus.HistogramVec
+	RetryBackoff     *prometheus.HistogramVec
 }
 
 // NewMetrics creates and registers all delivery metrics with the given registry.
@@ -40,12 +44,30 @@ func NewMetrics(reg *prometheus.Registry) *Metrics {
 		Latency: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name:    "delivery_latency_seconds",
 			Help:    "Delivery latency from first attempt to final outcome.",
-			Buckets: prometheus.DefBuckets,
+			Buckets: []float64{0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0},
 		}, []string{"subscription_id", "outcome"}),
 
 		ConsumerLag: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "delivery_consumer_lag",
 			Help: "Current consumer lag (messages behind) per subscription.",
+		}, []string{"subscription_id"}),
+
+		GRPCCallSeconds: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "delivery_grpc_call_seconds",
+			Help:    "Duration of individual gRPC delivery call in seconds.",
+			Buckets: []float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 5.0},
+		}, []string{"subscription_id", "status"}),
+
+		BatchSize: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "delivery_batch_size",
+			Help:    "Number of records returned per PollFetches call.",
+			Buckets: []float64{1, 5, 10, 25, 50, 100, 250, 500},
+		}, []string{"subscription_id"}),
+
+		RetryBackoff: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "delivery_retry_backoff_seconds",
+			Help:    "Actual backoff sleep duration per retry attempt in seconds.",
+			Buckets: []float64{0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0},
 		}, []string{"subscription_id"}),
 	}
 
@@ -56,6 +78,9 @@ func NewMetrics(reg *prometheus.Registry) *Metrics {
 		m.FilteredTotal,
 		m.Latency,
 		m.ConsumerLag,
+		m.GRPCCallSeconds,
+		m.BatchSize,
+		m.RetryBackoff,
 	)
 
 	return m

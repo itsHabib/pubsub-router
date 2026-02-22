@@ -93,6 +93,8 @@ func (c *Consumer) Run(ctx context.Context) {
 			toCommit = append(toCommit, record)
 		})
 
+		c.metrics.BatchSize.WithLabelValues(c.sub.ID).Observe(float64(len(toCommit)))
+
 		if len(toCommit) > 0 {
 			if err := client.CommitRecords(ctx, toCommit...); err != nil {
 				if ctx.Err() != nil {
@@ -170,6 +172,7 @@ func (c *Consumer) deliver(ctx context.Context, envelope *core.EventEnvelope, ra
 		// Wait before retry (not before first attempt).
 		if attempt > 1 {
 			wait := Backoff(attempt, retryCfg)
+			c.metrics.RetryBackoff.WithLabelValues(c.sub.ID).Observe(wait.Seconds())
 			select {
 			case <-ctx.Done():
 				return "cancelled"
@@ -192,17 +195,27 @@ func (c *Consumer) deliver(ctx context.Context, envelope *core.EventEnvelope, ra
 		}
 
 		callCtx, cancel := context.WithTimeout(ctx, grpcCallTimeout)
+		grpcStart := time.Now()
 		resp, err := grpcClient.ReceiveEvent(callCtx, req)
+		grpcElapsed := time.Since(grpcStart).Seconds()
 		cancel()
 
 		if err == nil && resp != nil && resp.Ack {
 			// Success.
+			c.metrics.GRPCCallSeconds.WithLabelValues(c.sub.ID, "ok").Observe(grpcElapsed)
 			c.metrics.SuccessTotal.WithLabelValues(c.sub.ID).Inc()
 			return "success"
 		}
 
 		lastErr = err
 		lastResp = resp
+
+		// Determine gRPC call status for the metric.
+		if err != nil {
+			c.metrics.GRPCCallSeconds.WithLabelValues(c.sub.ID, "error").Observe(grpcElapsed)
+		} else {
+			c.metrics.GRPCCallSeconds.WithLabelValues(c.sub.ID, "nack").Observe(grpcElapsed)
+		}
 
 		// Check if we should retry.
 		if !IsRetryable(err, resp) {
