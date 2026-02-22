@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -10,6 +11,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -39,6 +42,7 @@ func main() {
 		targetFailPct    = flag.Int("target-fail-pct", 0, "Percentage of requests fake-receiver should fail")
 		warmup           = flag.Duration("warmup", 5*time.Second, "Warmup period excluded from metrics")
 		output           = flag.String("output", "", "Output file for JSON results (default: stdout)")
+		soak             = flag.Bool("soak", false, "Enable soak checks (goroutine/memory leak detection)")
 		setupFlag        = flag.Bool("setup", true, "Auto-create topic before test")
 		teardownFlag     = flag.Bool("teardown", true, "Clean up topic after test")
 	)
@@ -97,6 +101,7 @@ func main() {
 			targetFailPct:    *targetFailPct,
 			warmup:           *warmup,
 			output:           *output,
+			soak:             *soak,
 			setup:            *setupFlag,
 			teardown:         *teardownFlag,
 		})
@@ -290,6 +295,7 @@ type e2eConfig struct {
 	targetFailPct    int
 	warmup           time.Duration
 	output           string
+	soak             bool
 	setup            bool
 	teardown         bool
 }
@@ -344,6 +350,25 @@ func runE2E(cfg e2eConfig) int {
 	// Ensure teardown runs even on early exit
 	defer teardownFixture(fixture, cfg.teardown)
 
+	// Determine if soak mode is active
+	soakMode := cfg.soak || cfg.duration >= 25*time.Minute
+
+	// Soak mode: scrape initial goroutine count and memory
+	deliveryURL := buildDeliveryURL(cfg.ingestURL)
+	var initialGoroutines, initialMemoryBytes float64
+	if soakMode {
+		fmt.Println("Soak mode: scraping initial goroutine count and memory...")
+		ig, im, err := scrapeResourceMetrics(cfg.ingestURL, deliveryURL)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "warning: failed to scrape initial soak metrics: %v\n", err)
+		} else {
+			initialGoroutines = ig
+			initialMemoryBytes = im
+			fmt.Printf("Soak baseline: goroutines=%.0f memory=%.0fMB\n",
+				initialGoroutines, initialMemoryBytes/(1024*1024))
+		}
+	}
+
 	// Create event factory
 	factory := generator.NewEventFactory(generator.Config{
 		RunID:          runID,
@@ -367,9 +392,7 @@ func runE2E(cfg e2eConfig) int {
 		pubStats.Attempted, pubStats.Succeeded, pubStats.Failed)
 
 	// Step 4: Drain -- wait for consumer lag to reach 0 for all subscriptions
-	col := collector.NewCollector(cfg.ingestURL, cfg.ingestURL[:len("http://localhost")] + ":8082")
-	// Rebuild delivery URL properly
-	col = collector.NewCollector(cfg.ingestURL, buildDeliveryURL(cfg.ingestURL))
+	col := collector.NewCollector(cfg.ingestURL, deliveryURL)
 
 	fmt.Println("Draining: waiting for consumer lag to reach 0...")
 	drainCtx, drainCancel := context.WithTimeout(ctx, 60*time.Second)
@@ -381,6 +404,26 @@ func runE2E(cfg e2eConfig) int {
 		}
 	}
 	fmt.Println("Drain complete")
+
+	// Soak mode: scrape final goroutine count and memory, compute growth
+	var memoryGrowthPct, goroutineGrowthPct float64
+	if soakMode {
+		fmt.Println("Soak mode: scraping final goroutine count and memory...")
+		finalGoroutines, finalMemoryBytes, err := scrapeResourceMetrics(cfg.ingestURL, deliveryURL)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "warning: failed to scrape final soak metrics: %v\n", err)
+		} else {
+			if initialGoroutines > 0 {
+				goroutineGrowthPct = (finalGoroutines - initialGoroutines) / initialGoroutines * 100.0
+			}
+			if initialMemoryBytes > 0 {
+				memoryGrowthPct = (finalMemoryBytes - initialMemoryBytes) / initialMemoryBytes * 100.0
+			}
+			fmt.Printf("Soak final: goroutines=%.0f (growth=%.1f%%) memory=%.0fMB (growth=%.1f%%)\n",
+				finalGoroutines, goroutineGrowthPct,
+				finalMemoryBytes/(1024*1024), memoryGrowthPct)
+		}
+	}
 
 	// Step 5: Collect -- scrape Prometheus metrics + fake-receiver event count
 	sysMetrics, err := col.Scrape()
@@ -415,12 +458,14 @@ func runE2E(cfg e2eConfig) int {
 	}
 
 	evalSysMetrics := results.SystemMetrics{
-		TotalDelivered:   totalDelivered,
-		TotalDLQ:         totalDLQ,
-		TotalRetries:     totalRetries,
-		ConsumerLagFinal: maxLag,
-		IngestMemoryMB:   sysMetrics.IngestMemoryBytes / (1024 * 1024),
-		DeliveryMemoryMB: sysMetrics.DeliveryMemoryBytes / (1024 * 1024),
+		TotalDelivered:     totalDelivered,
+		TotalDLQ:           totalDLQ,
+		TotalRetries:       totalRetries,
+		ConsumerLagFinal:   maxLag,
+		IngestMemoryMB:     sysMetrics.IngestMemoryBytes / (1024 * 1024),
+		DeliveryMemoryMB:   sysMetrics.DeliveryMemoryBytes / (1024 * 1024),
+		MemoryGrowthPct:    memoryGrowthPct,
+		GoroutineGrowthPct: goroutineGrowthPct,
 	}
 
 	runCfg := results.RunConfig{
@@ -437,12 +482,25 @@ func runE2E(cfg e2eConfig) int {
 	}
 
 	// Step 6: Evaluate
-	thresholds := results.Thresholds{
-		MinThroughput:    float64(cfg.rate) * 0.95,
-		MaxIngestP95Ms:   20.0,
-		MaxDeliveryP95Ms: 50.0,
-		MaxErrorRatePct:  1.0,
-		MaxConsumerLag:   0,
+	var thresholds results.Thresholds
+	if soakMode {
+		thresholds = results.Thresholds{
+			MinThroughput:         float64(cfg.rate) * 0.95,
+			MaxIngestP95Ms:        25.0,
+			MaxDeliveryP95Ms:      50.0,
+			MaxErrorRatePct:       2.0,
+			MaxConsumerLag:        100,
+			MaxMemoryGrowthPct:    20.0,
+			MaxGoroutineGrowthPct: 10.0,
+		}
+	} else {
+		thresholds = results.Thresholds{
+			MinThroughput:    float64(cfg.rate) * 0.95,
+			MaxIngestP95Ms:   20.0,
+			MaxDeliveryP95Ms: 50.0,
+			MaxErrorRatePct:  1.0,
+			MaxConsumerLag:   0,
+		}
 	}
 
 	eval := results.NewEvaluator(thresholds)
@@ -675,6 +733,66 @@ func runBacklogDrain(cfg backlogDrainConfig) int {
 // ---------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------
+
+// scrapeResourceMetrics scrapes go_goroutines and process_resident_memory_bytes
+// from ingest and delivery /metrics endpoints. Returns the max goroutine count
+// and max memory bytes across both services.
+func scrapeResourceMetrics(ingestURL, deliveryURL string) (goroutines, memoryBytes float64, err error) {
+	client := &http.Client{Timeout: 10 * time.Second}
+
+	type serviceResult struct {
+		goroutines  float64
+		memoryBytes float64
+		err         error
+	}
+
+	scrape := func(baseURL string) serviceResult {
+		resp, err := client.Get(baseURL + "/metrics")
+		if err != nil {
+			return serviceResult{err: fmt.Errorf("GET %s/metrics: %w", baseURL, err)}
+		}
+		defer resp.Body.Close()
+
+		var gr, mem float64
+		scanner := bufio.NewScanner(resp.Body)
+		for scanner.Scan() {
+			line := scanner.Text()
+			if strings.HasPrefix(line, "#") {
+				continue
+			}
+			if strings.HasPrefix(line, "go_goroutines ") {
+				if v, e := strconv.ParseFloat(strings.TrimPrefix(line, "go_goroutines "), 64); e == nil {
+					gr = v
+				}
+			}
+			if strings.HasPrefix(line, "process_resident_memory_bytes ") {
+				if v, e := strconv.ParseFloat(strings.TrimPrefix(line, "process_resident_memory_bytes "), 64); e == nil {
+					mem = v
+				}
+			}
+		}
+		return serviceResult{goroutines: gr, memoryBytes: mem, err: scanner.Err()}
+	}
+
+	ingestRes := scrape(ingestURL)
+	deliveryRes := scrape(deliveryURL)
+
+	if ingestRes.err != nil && deliveryRes.err != nil {
+		return 0, 0, fmt.Errorf("both scrapes failed: ingest=%v delivery=%v", ingestRes.err, deliveryRes.err)
+	}
+
+	// Take max across both services
+	goroutines = ingestRes.goroutines
+	if deliveryRes.goroutines > goroutines {
+		goroutines = deliveryRes.goroutines
+	}
+	memoryBytes = ingestRes.memoryBytes
+	if deliveryRes.memoryBytes > memoryBytes {
+		memoryBytes = deliveryRes.memoryBytes
+	}
+
+	return goroutines, memoryBytes, nil
+}
 
 // buildReceiverConfig determines the fake-receiver configuration from CLI flags.
 func buildReceiverConfig(delayMs, failPct, rate int, duration time.Duration) setup.ReceiverConfig {

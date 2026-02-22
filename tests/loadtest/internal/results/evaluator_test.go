@@ -503,8 +503,8 @@ func TestSoakThresholds(t *testing.T) {
 		MaxGoroutineGrowthPct: 10,
 	})
 	sys := SystemMetrics{
-		IngestMemoryMB:   25, // 25% > 20% threshold
-		DeliveryMemoryMB: 5,  // 5% < 10% threshold
+		MemoryGrowthPct:    25, // 25% > 20% threshold -> FAIL
+		GoroutineGrowthPct: 5,  // 5% < 10% threshold -> PASS
 	}
 	cfg := RunConfig{
 		Duration: 30 * time.Minute,

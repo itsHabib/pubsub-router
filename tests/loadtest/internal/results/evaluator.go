@@ -28,8 +28,6 @@ type PublishStats struct {
 }
 
 // SystemMetrics holds server-side metrics scraped from Prometheus.
-// This is a local definition; it will be replaced when the collector
-// package is integrated (parallel task).
 type SystemMetrics struct {
 	TotalDelivered   int64
 	TotalFiltered    int64
@@ -39,6 +37,10 @@ type SystemMetrics struct {
 	DeliveryLatencies []time.Duration // delivery-side latency samples, if available
 	IngestMemoryMB   float64
 	DeliveryMemoryMB float64
+
+	// Soak mode: growth percentages computed by comparing start vs end snapshots
+	MemoryGrowthPct    float64 // max of ingest/delivery memory growth %
+	GoroutineGrowthPct float64 // max of ingest/delivery goroutine growth %
 }
 
 // RunConfig captures the test configuration for the results output.
@@ -236,12 +238,10 @@ func (e *Evaluator) Evaluate(pub PublishStats, sys SystemMetrics, cfg RunConfig)
 
 	// Memory growth threshold (soak mode only, skip if 0)
 	if e.thresholds.MaxMemoryGrowthPct > 0 {
-		// Use ingest memory as proxy for growth check; in practice this would
-		// compare start vs end snapshots. Here we evaluate the reported value.
-		pass := sys.IngestMemoryMB <= e.thresholds.MaxMemoryGrowthPct
+		pass := sys.MemoryGrowthPct <= e.thresholds.MaxMemoryGrowthPct
 		r.Thresholds["memory_growth_pct"] = ThresholdResult{
 			Target: e.thresholds.MaxMemoryGrowthPct,
-			Actual: sys.IngestMemoryMB,
+			Actual: sys.MemoryGrowthPct,
 			Pass:   pass,
 		}
 		if !pass {
@@ -251,12 +251,10 @@ func (e *Evaluator) Evaluate(pub PublishStats, sys SystemMetrics, cfg RunConfig)
 
 	// Goroutine growth threshold (soak mode only, skip if 0)
 	if e.thresholds.MaxGoroutineGrowthPct > 0 {
-		// Placeholder: delivery memory as proxy. Real implementation would
-		// compare goroutine counts at start vs end.
-		pass := sys.DeliveryMemoryMB <= e.thresholds.MaxGoroutineGrowthPct
+		pass := sys.GoroutineGrowthPct <= e.thresholds.MaxGoroutineGrowthPct
 		r.Thresholds["goroutine_growth_pct"] = ThresholdResult{
 			Target: e.thresholds.MaxGoroutineGrowthPct,
-			Actual: sys.DeliveryMemoryMB,
+			Actual: sys.GoroutineGrowthPct,
 			Pass:   pass,
 		}
 		if !pass {
