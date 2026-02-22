@@ -1,3 +1,12 @@
+# --- UI build ---
+FROM node:20-alpine AS ui-builder
+WORKDIR /ui
+COPY ui/package.json ui/package-lock.json ./
+RUN npm ci
+COPY ui/ ./
+RUN npm run build
+
+# --- Go build ---
 FROM golang:1.24-alpine AS builder
 
 RUN apk add --no-cache gcc musl-dev
@@ -7,6 +16,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
+COPY --from=ui-builder /ui/dist ./internal/uiassets/dist
 
 # Build all service binaries
 RUN CGO_ENABLED=1 go build -o /bin/admin   ./cmd/admin

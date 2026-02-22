@@ -37,6 +37,8 @@ services:
       ADMIN_DB_PATH: /data/admin.db
       KAFKA_BROKERS: kafka:9092
       ADMIN_ADDR: ":8080"
+    ports:
+      - "8080:8080"
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:8080/healthz"]
       interval: 3s
