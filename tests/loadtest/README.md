@@ -32,20 +32,17 @@ make down
 ## Quick Start
 
 ```bash
-# Sanity check — 30 s, 100 events/s (fastest, use this to verify the stack is healthy)
-make loadtest-smoke
+# 1. Start the stack (first time or after make down)
+make up
 
-# Steady-state baseline — 5 m, 2 000 events/s
-make loadtest-steady
-
-# Soak test — 30 m, 1 000 events/s, memory/goroutine leak detection
-make loadtest-soak
-
-# All three sequentially (~36 m)
-make loadtest-all
+# 2. Run a scenario
+make loadtest-smoke    # 30 s sanity check — start here
+make loadtest-steady   # 5 m steady-state baseline
+make loadtest-soak     # 30 m leak detection
+make loadtest-all      # all three sequentially (~36 m)
 ```
 
-Each target builds the `loadgen` Docker image automatically before running.
+Each `loadtest-*` target builds the `loadgen` Docker image automatically before running.
 
 ## All Make Targets
 
