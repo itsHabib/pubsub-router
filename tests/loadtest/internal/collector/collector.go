@@ -88,7 +88,7 @@ func (c *Collector) WaitForLag(ctx context.Context, subscriptionID string, targe
 		}
 
 		lag := extractGaugeByLabel(families, "delivery_consumer_lag", "subscription_id", subscriptionID)
-		if lag <= target {
+		if math.IsNaN(lag) || lag <= target {
 			return nil
 		}
 

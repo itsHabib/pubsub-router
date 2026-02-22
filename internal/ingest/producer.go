@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"pubsub-router/internal/core"
 
@@ -29,6 +30,7 @@ func NewKafkaProducer(brokers []string) (*KafkaProducer, error) {
 		kgo.SeedBrokers(brokers...),
 		kgo.RequiredAcks(kgo.AllISRAcks()),
 		kgo.ProducerBatchCompression(kgo.NoCompression()),
+		kgo.RecordDeliveryTimeout(10*time.Second),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("creating kafka producer: %w", err)

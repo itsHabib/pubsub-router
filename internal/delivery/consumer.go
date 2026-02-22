@@ -87,6 +87,23 @@ func (c *Consumer) Run(ctx context.Context) {
 				slog.String("error", err.Error()))
 		})
 
+		// Update consumer lag metric: sum (HighWatermark - lastOffset - 1) per partition.
+		var totalLag int64
+		fetches.EachPartition(func(p kgo.FetchTopicPartition) {
+			if p.Err != nil {
+				return
+			}
+			if len(p.Records) > 0 {
+				lastOffset := p.Records[len(p.Records)-1].Offset
+				lag := p.HighWatermark - lastOffset - 1
+				if lag < 0 {
+					lag = 0
+				}
+				totalLag += lag
+			}
+		})
+		c.metrics.ConsumerLag.WithLabelValues(c.sub.ID).Set(float64(totalLag))
+
 		var toCommit []*kgo.Record
 		fetches.EachRecord(func(record *kgo.Record) {
 			c.processRecord(ctx, record)

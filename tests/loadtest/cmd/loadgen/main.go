@@ -406,6 +406,21 @@ func runE2E(cfg e2eConfig) int {
 	pubStats := pub.Run(ctx, factory, cfg.duration)
 	fmt.Printf("Publishing complete: attempted=%d succeeded=%d failed=%d\n",
 		pubStats.Attempted, pubStats.Succeeded, pubStats.Failed)
+	if len(pubStats.Errors) > 0 {
+		seen := make(map[string]int)
+		for _, e := range pubStats.Errors {
+			seen[e]++
+		}
+		fmt.Println("Top publish errors (sample):")
+		shown := 0
+		for msg, count := range seen {
+			fmt.Printf("  [%d×] %s\n", count, msg)
+			shown++
+			if shown >= 5 {
+				break
+			}
+		}
+	}
 
 	// Step 4: Drain -- wait for consumer lag to reach 0 for all subscriptions
 	col := collector.NewCollector(cfg.ingestURL, deliveryURL)

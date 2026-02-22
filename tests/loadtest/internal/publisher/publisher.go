@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -127,6 +128,10 @@ func (p *Publisher) Run(ctx context.Context, factory *generator.EventFactory, du
 					mu.Unlock()
 					continue
 				}
+				// Drain body to EOF before closing so the connection can be reused
+				// by the HTTP keep-alive pool. Skipping this causes TIME_WAIT
+				// accumulation and eventual ephemeral port exhaustion (EADDRNOTAVAIL).
+				io.Copy(io.Discard, resp.Body)
 				resp.Body.Close()
 
 				if resp.StatusCode >= 200 && resp.StatusCode < 300 {
