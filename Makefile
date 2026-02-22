@@ -1,4 +1,4 @@
-.PHONY: ui-build build test lint
+.PHONY: ui-build build test lint up down
 
 ui-build:
 	cd ui && npm install && npm run build
@@ -9,6 +9,12 @@ build: ui-build
 	go build ./cmd/admin/...
 	go build ./cmd/ingest/...
 	go build ./cmd/delivery/...
+
+up:
+	docker compose -f deployments/docker-compose.yml --profile e2e --profile observability up --build
+
+down:
+	docker compose -f deployments/docker-compose.yml --profile e2e --profile observability down
 
 test:
 	go test ./...
