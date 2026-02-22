@@ -27,13 +27,11 @@ Browser / clients
 **Prerequisites:** Docker and Docker Compose.
 
 ```bash
-docker compose -f deployments/docker-compose.yml \
-  --profile e2e \
-  --profile observability \
-  up --build
+make up    # build images and start everything
+make down  # stop and remove containers
 ```
 
-This builds and starts everything:
+This starts:
 - Kafka (KRaft, single broker)
 - Admin service with embedded UI → **http://localhost:8080**
 - Ingest service
@@ -42,14 +40,6 @@ This builds and starts everything:
 - Grafana → **http://localhost:3000** (login: admin / admin)
 
 The Admin UI is served from the admin binary itself — no separate process needed.
-
-To stop:
-```bash
-docker compose -f deployments/docker-compose.yml \
-  --profile e2e \
-  --profile observability \
-  down
-```
 
 ## Local development
 
@@ -81,7 +71,8 @@ The `make build` target:
 
 ### Go tests
 ```bash
-go test ./...
+make test       # go test ./...
+make lint       # go vet ./...
 ```
 
 ### Frontend unit + component tests (Vitest + React Testing Library)
@@ -103,6 +94,17 @@ docker compose -f deployments/docker-compose.yml \
   --profile e2e-run \
   up --build --abort-on-container-exit --exit-code-from test-runner
 ```
+
+### Load tests (stack must be running)
+
+```bash
+make loadtest-smoke    # 30 s sanity check at 100 events/s
+make loadtest-steady   # 5 m at 2 000 events/s
+make loadtest-soak     # 30 m stability run at 1 000 events/s
+make loadtest-all      # all three sequentially (~36 m)
+```
+
+See [`tests/loadtest/README.md`](tests/loadtest/README.md) for flags, thresholds, and baseline results.
 
 ## Frontend dev commands
 
